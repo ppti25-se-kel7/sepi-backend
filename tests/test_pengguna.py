@@ -7,7 +7,7 @@ from sqlmodel import select
 
 from app import auth
 from app.config import settings
-from app.models import Pengguna
+from app.models import Catatan, CatatanItem, Pengguna, Wilayah
 
 PROJECT_ID = "sepi-test"
 
@@ -87,3 +87,50 @@ def test_login_belum_diatur(client, monkeypatch):
     response = client.get("/pengguna/saya", headers=header(buat_token()))
     assert response.status_code == 503
     assert response.json()["kode"] == "LOGIN_BELUM_DIATUR"
+
+
+@pytest.fixture
+def bogor(session):
+    session.add(Wilayah(kode="32.71", nama="Kota Bogor", provinsi="Jawa Barat", lat=-6.5951, lng=106.7941))
+    session.commit()
+
+
+def test_ubah_kota_utama(client, bogor):
+    kepala = header(buat_token())
+    assert client.get("/pengguna/saya", headers=kepala).json()["wilayah"] is None
+    data = client.patch("/pengguna/saya", json={"wilayah": "32.71"}, headers=kepala).json()
+    assert data["wilayah"] == {"kode": "32.71", "nama": "Kota Bogor"}
+    assert data["nama"] == "Budi"  # field yang tidak dikirim tidak berubah
+    assert client.patch("/pengguna/saya", json={"wilayah": None}, headers=kepala).json()["wilayah"] is None
+
+
+def test_nama_tampilan_tidak_tertimpa_nama_google(client):
+    client.patch("/pengguna/saya", json={"nama": "  Budi Pasar "}, headers=header(buat_token()))
+    data = client.get("/pengguna/saya", headers=header(buat_token(name="Budi Santoso"))).json()
+    assert data["nama"] == "Budi Pasar"
+    kosong = client.patch("/pengguna/saya", json={"nama": ""}, headers=header(buat_token(name="Budi Santoso")))
+    assert kosong.json()["nama"] == "Budi Santoso"
+
+
+def test_ubah_profil_salah(client):
+    salah = client.patch("/pengguna/saya", json={"wilayah": "99.99"}, headers=header(buat_token()))
+    assert (salah.status_code, salah.json()["kode"]) == (404, "WILAYAH_TIDAK_DITEMUKAN")
+    assert client.patch("/pengguna/saya", json={"nama": "Budi"}).status_code == 401
+
+
+def test_hapus_akun_hanya_menghapus_milik_sendiri(client, session):
+    budi, ani = header(buat_token()), header(buat_token(sub="uid-ani", name="Ani"))
+    for kepala in (budi, ani):
+        catatan = client.post("/catatan", json={"judul": "Belanja"}, headers=kepala).json()
+        barang = {"nama": "Sabun", "jumlah": 1, "satuan": "botol"}
+        client.post(f"/catatan/{catatan['id']}/item", json=barang, headers=kepala)
+
+    assert client.delete("/pengguna/saya", headers=budi).status_code == 204
+    assert [p.firebase_uid for p in session.exec(select(Pengguna)).all()] == ["uid-ani"]
+    assert len(session.exec(select(Catatan)).all()) == 1
+    assert len(session.exec(select(CatatanItem)).all()) == 1
+    assert len(client.get("/catatan", headers=ani).json()) == 1
+
+
+def test_hapus_akun_tanpa_login(client):
+    assert client.delete("/pengguna/saya").status_code == 401

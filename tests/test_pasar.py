@@ -82,3 +82,19 @@ def test_simpan_pasar_upsert_dan_wilayah_terdekat(session):
     assert simpan_pasar(session, [{**pasar, "nama": "Pasar A Baru"}], [bogor, depok]) == (0, 1)
     tersimpan = session.exec(select(Pasar)).all()
     assert [(p.nama, p.wilayah_id) for p in tersimpan] == [("Pasar A Baru", bogor.id)]
+
+
+def test_daftar_pasar_urut_jarak(client, data_contoh):
+    data = client.get("/markets", params=SENTUL).json()
+    assert [p["nama"] for p in data["pasar"]] == ["Supermarket Sentul", "Pasar Babakan Madang", "Pasar Jauh"]
+    assert data["radius_km"] == 10
+    assert data["atribusi"] == "© OpenStreetMap contributors"
+
+
+def test_daftar_pasar_batas_per_jenis(client, data_contoh):
+    data = client.get("/markets", params={**SENTUL, "radius_km": 50, "batas": 1}).json()
+    assert [p["nama"] for p in data["pasar"]] == ["Supermarket Sentul", "Pasar Babakan Madang"]
+
+
+def test_daftar_pasar_kosong(client):
+    assert client.get("/markets", params=SENTUL).json()["pasar"] == []

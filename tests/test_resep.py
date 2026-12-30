@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 from sqlmodel import select
 
-from app.models import Komoditas, ResepBahan
+from app.models import HargaHarian, Komoditas, ResepBahan, Wilayah
 from app.routers import prediksi
 from app.routers.resep import link_cookpad
 from scripts.seed_resep import DATA_RESEP, sinkronkan_resep
@@ -64,3 +64,39 @@ def test_seed_resep_ulang_tidak_dobel(session, komoditas):
 def test_seed_resep_tanpa_komoditas(session):
     with pytest.raises(ValueError, match="jalankan seed_komoditas dulu"):
         sinkronkan_resep(session, DATA_RESEP)
+
+
+@pytest.fixture
+def harga_bogor(session, komoditas, monkeypatch):
+    """Hanya beras dan telur yang punya harga di Kota Bogor."""
+    atur_tanggal(monkeypatch, date(2026, 11, 10))
+    bogor = Wilayah(kode="32.71", nama="Kota Bogor", provinsi="Jawa Barat", lat=-6.5951, lng=106.7941)
+    session.add(bogor)
+    session.commit()
+    for label, harga in (("beras", 16000), ("telur_ayam", 30000)):
+        k = session.exec(select(Komoditas).where(Komoditas.label == label)).one()
+        session.add(HargaHarian(tanggal=date(2026, 11, 9), komoditas_id=k.id, wilayah_id=bogor.id,
+                                jenis_pasar="tradisional", harga=harga, sumber="PIHPS"))
+    session.commit()
+
+
+def test_daftar_resep_mulai_dari_resep_hari_ini(client, session, komoditas, monkeypatch):
+    sinkronkan_resep(session, DATA_RESEP)
+    atur_tanggal(monkeypatch, date(2026, 11, 10))
+    data = client.get("/recipes").json()
+    assert len(data) == 10
+    assert data[0]["nama"] == client.get("/recipes/today").json()["nama"]
+    assert data[0]["perkiraan_biaya"] is None  # tanpa wilayah, biaya tidak dihitung
+
+
+def test_daftar_resep_dengan_biaya(client, session, harga_bogor):
+    sinkronkan_resep(session, DATA_RESEP[:1])  # Nasi Goreng Telur: beras 0,25 kg, telur 0,12 kg, 4 bahan lain
+    resep = client.get("/recipes", params={"wilayah": "32.71"}).json()[0]
+    assert resep["perkiraan_biaya"] == 4000 + 3600
+    assert resep["bahan"][0]["harga"] == 4000
+    assert len(resep["bahan_tanpa_harga"]) == 4
+
+
+def test_daftar_resep_kosong_dan_wilayah_salah(client):
+    assert client.get("/recipes").json() == []
+    assert client.get("/recipes", params={"wilayah": "99.99"}).json()["kode"] == "WILAYAH_TIDAK_DITEMUKAN"
