@@ -73,6 +73,52 @@ class HargaPasar(SQLModel):
     sumber: str | None = None
 
 
+class TitikHarga(SQLModel):
+    tanggal: date
+    harga: int
+
+
+class RiwayatPasar(SQLModel):
+    status: str  # "tersedia" atau "belum_tersedia"
+    harga: int | None = None  # harga terbaru
+    tanggal: date | None = None
+    harga_sebelumnya: int | None = None  # harga `hari` hari sebelum harga terbaru; null kalau datanya belum ada
+    perubahan_persen: float | None = None  # harga terbaru dibanding harga_sebelumnya, mis. 52.3 atau -4.0
+    riwayat: list[TitikHarga] = []  # urut dari yang paling lama, untuk grafik
+
+
+class RiwayatKomoditas(SQLModel):
+    komoditas: KomoditasRingkas
+    tradisional: RiwayatPasar
+    modern: RiwayatPasar
+
+
+class RiwayatWilayah(SQLModel):
+    # semua komoditas di satu wilayah sekaligus, supaya halaman harga cukup satu kali request
+    wilayah: WilayahRingkas
+    provinsi: str
+    hari: int
+    keterangan: str = "rata-rata wilayah"
+    sumber: str = "PIHPS Bank Indonesia"
+    komoditas: list[RiwayatKomoditas]
+
+
+class HargaDiPeta(SQLModel):
+    kode: str
+    nama: str
+    provinsi: str
+    lat: float
+    lng: float
+    harga: int | None = None  # null kalau wilayah ini belum punya data
+    tanggal: date | None = None
+
+
+class PetaHarga(SQLModel):
+    komoditas: KomoditasRingkas
+    jenis_pasar: str
+    wilayah: list[HargaDiPeta]
+
+
 class PerbandinganHarga(SQLModel):
     komoditas: KomoditasRingkas
     wilayah: WilayahRingkas
@@ -159,7 +205,9 @@ class Pengguna(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     firebase_uid: str = Field(unique=True, index=True)  # id user dari Firebase (isi "sub" di token)
     email: str | None = None  # bisa kosong, mis. login dengan nomor HP
-    nama: str | None = None
+    nama: str | None = None  # nama dari akun Google, ikut berubah tiap login
+    nama_tampilan: str | None = None  # nama yang diganti user di SEPI; kalau kosong dipakai `nama`
+    wilayah_id: int | None = Field(default=None, foreign_key="wilayah.id")  # kota utama
     dibuat_pada: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc), sa_type=DateTime(timezone=True)
     )
@@ -169,6 +217,7 @@ class PenggunaPublic(SQLModel):
     id: int
     email: str | None
     nama: str | None
+    wilayah: WilayahRingkas | None = None  # kota utama; null kalau belum dipilih
     dibuat_pada: datetime
 
 
@@ -201,6 +250,12 @@ class PerbandinganPasar(SQLModel):
     tradisional: PasarTerdekat | None  # null kalau tidak ada dalam radius
     modern: PasarTerdekat | None
     lebih_dekat: str | None  # "tradisional" / "modern"; null kalau keduanya tidak ada
+    radius_km: float
+    atribusi: str = "© OpenStreetMap contributors"
+
+
+class DaftarPasar(SQLModel):
+    pasar: list[PasarTerdekat]  # urut dari yang paling dekat
     radius_km: float
     atribusi: str = "© OpenStreetMap contributors"
 
@@ -241,6 +296,22 @@ class ResepHarian(SQLModel):
     tanggal: date  # resep ini untuk tanggal berapa (berganti tiap hari)
     bahan: list[BahanResep]
     link_cookpad: str  # buka di browser; Cookpad tidak punya API publik, jadi tidak di-scraping
+
+
+class BahanResepHarga(BahanResep):
+    harga: int | None = None  # perkiraan harga untuk jumlah ini; null kalau wilayah kosong / belum ada data
+
+
+class ResepBiaya(SQLModel):
+    id: int
+    nama: str
+    deskripsi: str
+    porsi: int
+    waktu_menit: int | None
+    bahan: list[BahanResepHarga]
+    perkiraan_biaya: int | None  # jumlah harga bahan yang ada datanya
+    bahan_tanpa_harga: list[str]  # nama bahan yang belum terhitung di perkiraan_biaya
+    link_cookpad: str
 
 
 class Catatan(SQLModel, table=True):
