@@ -2,7 +2,7 @@ import pytest
 from sqlmodel import select
 
 from app.models import Pasar, Wilayah
-from scripts.impor_pasar_osm import simpan_pasar, ubah_elemen_osm
+from scripts.impor_pasar_osm import bukan_pasar_pangan, simpan_pasar, ubah_elemen_osm
 
 SENTUL = {"lat": -6.5640, "lng": 106.8590}
 
@@ -69,6 +69,25 @@ def test_radius_tidak_valid(client):
 )
 def test_ubah_elemen_osm(elemen, hasil):
     assert ubah_elemen_osm(elemen) == hasil
+
+
+@pytest.mark.parametrize(
+    "nama, jenis, dibuang",
+    [
+        ("Pasar Singosari", "tradisional", False),
+        ("PASAR PAGI", "tradisional", False),
+        ("Pajak Sambu", "tradisional", False),
+        ("Toko Rosmalang", "tradisional", True),  # toko yang salah ditandai marketplace
+        ("Pasar Burung", "tradisional", True),
+        ("Kios Pasar Salak", "tradisional", True),
+        ("Super Indo", "modern", False),
+        ("Toko Tesalonika", "modern", False),  # mengandung "salon", tapi bukan salon
+        ("Apotek W2 Farma", "modern", True),
+        ("Anata Salon", "modern", True),
+    ],
+)
+def test_bukan_pasar_pangan(nama, jenis, dibuang):
+    assert bukan_pasar_pangan(nama, jenis) is dibuang
 
 
 def test_simpan_pasar_upsert_dan_wilayah_terdekat(session):

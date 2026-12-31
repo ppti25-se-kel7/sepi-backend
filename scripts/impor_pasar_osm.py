@@ -1,19 +1,18 @@
-"""Ambil lokasi pasar dari OpenStreetMap (lewat Overpass API) di sekitar setiap wilayah, simpan ke tabel pasar.
+"""Ambil lokasi semua pasar di Indonesia dari OpenStreetMap (lewat Overpass API), simpan ke tabel pasar.
 
-- Pasar tradisional = amenity=marketplace, pasar modern = shop=supermarket.
-- Yang diambil: dalam radius 15 km dari titik pusat tiap wilayah, dan hanya yang punya nama.
-- Aman dijalankan berulang kali: pasar yang osm_id-nya sudah ada akan diperbarui, bukan dibuat dobel.
+- Pasar tradisional = amenity=marketplace, pasar modern = shop=supermarket, dan hanya yang punya nama.
+- Diambil sekaligus se-Indonesia, bukan per kota, supaya pencarian dari titik mana pun (GPS) ada hasilnya.
+- Disaring dari namanya (lihat bukan_pasar_pangan), karena sebagian toko di OpenStreetMap salah ditandai.
+- Aman dijalankan berulang kali: pasar yang osm_id-nya sudah ada akan diperbarui, dan tidak ada yang dihapus.
 - Data OpenStreetMap berlisensi ODbL: wajib mencantumkan "© OpenStreetMap contributors" (ada di respons API).
-- Ada jeda antar permintaan supaya sopan ke server Overpass (layanan gratis).
 
 Cara menjalankan (dari folder sempol-backend):
-    python -m scripts.impor_pasar_osm              # semua wilayah
-    python -m scripts.impor_pasar_osm 32.71 32.01  # wilayah tertentu saja
-    python -m scripts.impor_pasar_osm --hanya-yang-kosong  # lanjutkan impor yang terputus
-Kalau server Overpass sibuk, wilayah yang gagal dilewati dan didaftar di akhir untuk diulang.
+    python -m scripts.impor_pasar_osm --coba  # hanya menghitung, tidak menyimpan
+    python -m scripts.impor_pasar_osm         # ambil lalu simpan
 """
 
 import json
+import re
 import ssl
 import sys
 import time
@@ -26,9 +25,30 @@ from app.models import Pasar, Wilayah
 from app.routers.wilayah import hitung_jarak_km
 
 URL_OVERPASS = "https://overpass-api.de/api/interpreter"
-RADIUS_METER = 15000
-JEDA_DETIK = 2
-NAMA_APLIKASI = "sepi-backend/0.1 (proyek mahasiswa, impor pasar sekali-sekali)"
+JEDA_DETIK = 30
+NAMA_APLIKASI = "python-script/1.0"
+
+QUERY = """[out:json][timeout:120];
+area["ISO3166-1"="ID"][admin_level=2]->.indonesia;
+(
+  nwr["amenity"="marketplace"]["name"](area.indonesia);
+  nwr["shop"="supermarket"]["name"](area.indonesia);
+);
+out center tags;"""
+
+# Banyak toko biasa ditandai "marketplace", jadi pasar tradisional harus punya salah satu kata ini di namanya.
+# peken = pasar (Bali/Jawa), pajak = pasar (Medan), onan = pasar (Batak), TPI = tempat pelelangan ikan
+KATA_PASAR = re.compile(r"\b(pasar\w*|psr|pasa|peken|pekan|pajak|onan|market|tpi|pelelangan)\b", re.IGNORECASE)
+
+# Nama yang jelas bukan tempat belanja bahan pangan.
+KATA_BUKAN_PANGAN = re.compile(
+    r"^(kios|kantor)\b|\bapote?i?k\b|farma|optik|klinik|fashion|busana|pakaian|hijab|batik|tekstil|konveksi|sepatu"
+    r"|sport|outdoor|\bcell|cellu|selul|ponsel|phone|komputer|computer|elektr|electr|\bemas\b|buku|stationery|mainan"
+    r"|\btoys?\b|foto ?cop|fotokop|percetakan|bangunan|\bbesi\b|furnitur|mebel|meubel|interior|motor|mobil"
+    r"|onderdil|\bloak|transport|bengkel|laundry|\bsalon\b|kosmetik|cosmetic|beauty|\bpet\b|cat shop|burung"
+    r"|ikan hias|\bbunga\b|florist|\bcafe\b|\bkafe\b|\bresto|\bhotel\b|\bmr\.? ?diy|\bgame|\bbaby\b|\bkids\b|\bvape",
+    re.IGNORECASE,
+)
 
 # Daftar sertifikat HTTPS: pakai certifi kalau terpasang (di sebagian laptop Windows, daftar bawaan Python
 # menolak sertifikat Overpass sebagai "expired"). Verifikasi HTTPS tetap aktif.
@@ -40,32 +60,30 @@ except ImportError:
     KONTEKS_SSL = ssl.create_default_context()
 
 
-def buat_query(lat: float, lng: float) -> str:
-    sekitar = f"(around:{RADIUS_METER},{lat},{lng})"
-    return (
-        "[out:json][timeout:90];"
-        f'(nwr["amenity"="marketplace"]{sekitar};nwr["shop"="supermarket"]{sekitar};);'
-        "out center tags;"
-    )
-
-
 def ambil_dari_overpass(query: str, percobaan: int = 4) -> list[dict]:
     data = urllib.parse.urlencode({"data": query}).encode()
     for ke in range(1, percobaan + 1):
         permintaan = urllib.request.Request(URL_OVERPASS, data=data, headers={"User-Agent": NAMA_APLIKASI})
         try:
-            with urllib.request.urlopen(permintaan, timeout=120, context=KONTEKS_SSL) as respons:
+            with urllib.request.urlopen(permintaan, timeout=150, context=KONTEKS_SSL) as respons:
                 return json.load(respons)["elements"]
         except Exception as e:  # server sibuk (429/504) → tunggu lalu coba lagi
             if ke == percobaan:
                 raise
-            print(f"  gagal ({e}), coba lagi dalam {JEDA_DETIK * 15 * ke} detik", flush=True)
-            time.sleep(JEDA_DETIK * 15 * ke)
+            print(f"  gagal ({e}), coba lagi dalam {JEDA_DETIK * ke} detik", flush=True)
+            time.sleep(JEDA_DETIK * ke)
     return []
 
 
+def bukan_pasar_pangan(nama: str, jenis: str) -> bool:
+    """True kalau dari namanya tempat ini jelas bukan pasar bahan pangan."""
+    if jenis == "tradisional" and not KATA_PASAR.search(nama):
+        return True
+    return bool(KATA_BUKAN_PANGAN.search(nama))
+
+
 def ubah_elemen_osm(elemen: dict) -> dict | None:
-    """Ubah satu elemen Overpass jadi data pasar. None kalau tidak dipakai (tanpa nama/koordinat)."""
+    """Ubah satu elemen Overpass jadi data pasar. None kalau tidak dipakai (tanpa nama/koordinat, atau bukan pasar pangan)."""
     tag = elemen.get("tags", {})
     nama = (tag.get("name") or "").strip()
     if not nama:
@@ -75,6 +93,8 @@ def ubah_elemen_osm(elemen: dict) -> dict | None:
     elif tag.get("shop") == "supermarket":
         jenis = "modern"
     else:
+        return None
+    if bukan_pasar_pangan(nama, jenis):
         return None
     titik = elemen if "lat" in elemen else elemen.get("center")  # node punya lat/lon; way/relation punya center
     if not titik:
@@ -114,35 +134,16 @@ def simpan_pasar(session: Session, daftar: list[dict], semua_wilayah: list[Wilay
 def main():
     from app.database import engine  # di sini, supaya tes bisa import fungsi di atas tanpa koneksi Neon
 
-    hanya_yang_kosong = "--hanya-yang-kosong" in sys.argv
-    pilihan = {arg for arg in sys.argv[1:] if not arg.startswith("--")}
+    elemen = ambil_dari_overpass(QUERY)
+    daftar = [d for d in map(ubah_elemen_osm, elemen) if d]
+    tradisional = sum(d["jenis"] == "tradisional" for d in daftar)
+    print(f"{len(elemen)} tempat ditemukan, {len(daftar)} dipakai: "
+          f"{tradisional} tradisional, {len(daftar) - tradisional} modern", flush=True)
+    if "--coba" in sys.argv:
+        return
     with Session(engine) as session:
-        semua_wilayah = session.exec(select(Wilayah).order_by(Wilayah.kode)).all()
-        target = [w for w in semua_wilayah if not pilihan or w.kode in pilihan]
-        if hanya_yang_kosong:  # lanjutkan impor yang terputus: lewati wilayah yang sudah punya data pasar
-            sudah_ada = set(session.exec(select(Pasar.wilayah_id).distinct()).all())
-            target = [w for w in target if w.id not in sudah_ada]
-
-        total_tambah = total_perbarui = 0
-        gagal = []
-        for nomor, wilayah in enumerate(target, start=1):
-            try:
-                elemen = ambil_dari_overpass(buat_query(wilayah.lat, wilayah.lng))
-            except Exception as e:  # server Overpass sibuk terus: catat, lanjut ke wilayah berikutnya
-                gagal.append(wilayah.kode)
-                print(f"[{nomor}/{len(target)}] {wilayah.kode} {wilayah.nama}: GAGAL ({e})", flush=True)
-                continue
-            daftar = [d for d in map(ubah_elemen_osm, elemen) if d]
-            tambah, perbarui = simpan_pasar(session, daftar, semua_wilayah)
-            total_tambah, total_perbarui = total_tambah + tambah, total_perbarui + perbarui
-            print(f"[{nomor}/{len(target)}] {wilayah.kode} {wilayah.nama}: {len(daftar)} pasar "
-                  f"(tambah {tambah}, perbarui {perbarui})", flush=True)
-            time.sleep(JEDA_DETIK)
-    print(f"selesai: tambah {total_tambah}, perbarui {total_perbarui} pasar")
-    if gagal:
-        print(f"gagal {len(gagal)} wilayah: {' '.join(gagal)}")
-        print(f"ulangi nanti: python -m scripts.impor_pasar_osm {' '.join(gagal)}")
-        sys.exit(1)
+        tambah, perbarui = simpan_pasar(session, daftar, session.exec(select(Wilayah)).all())
+    print(f"selesai: tambah {tambah}, perbarui {perbarui} pasar")
 
 
 if __name__ == "__main__":
